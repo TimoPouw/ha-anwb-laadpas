@@ -25,6 +25,7 @@ from .const import (
 )
 from .coordinator import AnwbLaadpasCoordinator
 from .entity import (
+    async_get_entry_device,
     async_register_account_device,
     card_device_identifier,
     card_device_name,
@@ -82,7 +83,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: AnwbLaadpasConfigEntry) 
     coordinator = AnwbLaadpasCoordinator(hass, entry, client)
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
-    async_register_account_device(hass, entry)
+    coordinator.account_device_id = async_register_account_device(hass, entry)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_entry_updated))
@@ -107,8 +108,8 @@ async def _async_entry_updated(
     for card_id, card_number in (
         coordinator.data.cards if coordinator.data else {}
     ).items():
-        device = device_registry.async_get_device(
-            identifiers={card_device_identifier(entry, card_id)}
+        device = async_get_entry_device(
+            hass, entry, card_device_identifier(entry, card_id)
         )
         name = card_device_name(coordinator, card_id, card_number)
         if device and device.name != name:
