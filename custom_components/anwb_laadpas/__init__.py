@@ -24,7 +24,11 @@ from .const import (
     STORAGE_VERSION,
 )
 from .coordinator import AnwbLaadpasCoordinator
-from .entity import card_device_identifier, card_device_name
+from .entity import (
+    async_register_account_device,
+    card_device_identifier,
+    card_device_name,
+)
 from .http import async_register_views
 from .services import async_setup_services
 
@@ -78,6 +82,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: AnwbLaadpasConfigEntry) 
     coordinator = AnwbLaadpasCoordinator(hass, entry, client)
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
+    async_register_account_device(hass, entry)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_entry_updated))
