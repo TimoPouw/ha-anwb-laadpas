@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.const import MAJOR_VERSION, MINOR_VERSION
 from homeassistant.core import HomeAssistant, callback
@@ -31,36 +31,53 @@ def account_device_identifier(entry: AnwbLaadpasConfigEntry) -> tuple[str, str]:
 _USE_VIA_DEVICE_ID = (MAJOR_VERSION, MINOR_VERSION) >= (2026, 9)
 
 
-def _account_device_info(entry: AnwbLaadpasConfigEntry) -> DeviceInfo:
-    return DeviceInfo(
-        identifiers={account_device_identifier(entry)},
-        name="ANWB Laadpas",
-        manufacturer=MANUFACTURER,
-        model="Account",
-        entry_type=DeviceEntryType.SERVICE,
-    )
+def _account_device_fields(entry: AnwbLaadpasConfigEntry) -> dict[str, Any]:
+    return {
+        "identifiers": {account_device_identifier(entry)},
+        "name": "ANWB Laadpas",
+        "manufacturer": MANUFACTURER,
+        "model": "Account",
+        "entry_type": DeviceEntryType.SERVICE,
+    }
 
 
 @callback
 def async_register_account_device(
     hass: HomeAssistant, entry: AnwbLaadpasConfigEntry
-) -> None:
-    """Register the account device before the card devices that hang under it."""
-    dr.async_get(hass).async_get_or_create(
-        config_entry_id=entry.entry_id, **_account_device_info(entry)
+) -> str:
+    """Register the account device before the card devices that hang under it.
+
+    Returns its device registry id.
+    """
+    return (
+        dr.async_get(hass)
+        .async_get_or_create(
+            config_entry_id=entry.entry_id, **_account_device_fields(entry)
+        )
+        .id
     )
 
 
-def _via_account(
-    hass: HomeAssistant, entry: AnwbLaadpasConfigEntry
-) -> dict[str, object]:
+@callback
+def async_get_entry_device(
+    hass: HomeAssistant, entry: AnwbLaadpasConfigEntry, identifier: tuple[str, str]
+) -> dr.DeviceEntry | None:
+    """Return the device with this identifier that belongs to the entry."""
+    registry = dr.async_get(hass)
+    # Home Assistant 2026.9 added a lookup per config entry and deprecated
+    # async_get_device, which stops working in 2027.8.
+    if by_identifier := getattr(registry, "async_get_device_by_identifier", None):
+        return by_identifier(identifier, entry.entry_id)
+    return registry.async_get_device(identifiers={identifier})
+
+
+def _via_account(coordinator: AnwbLaadpasCoordinator) -> dict[str, Any]:
     """Return the device info field linking a card device to the account."""
     if not _USE_VIA_DEVICE_ID:
-        return {"via_device": account_device_identifier(entry)}
-    device = dr.async_get(hass).async_get_device(
-        identifiers={account_device_identifier(entry)}
-    )
-    return {"via_device_id": device.id} if device else {}
+        return {"via_device": account_device_identifier(coordinator.config_entry)}
+    if coordinator.account_device_id is None:
+        return {}
+    return {"via_device_id": coordinator.account_device_id}
 
 
 def card_device_identifier(
@@ -94,7 +111,7 @@ class AnwbLaadpasEntity(CoordinatorEntity[AnwbLaadpasCoordinator]):
         self.card_id = card_id
         if card_id is None:
             self._attr_unique_id = f"{_account_key(entry)}_{key}"
-            self._attr_device_info = _account_device_info(entry)
+            self._attr_device_info = DeviceInfo(**_account_device_fields(entry))
         else:
             card_number = coordinator.data.cards.get(card_id)
             self._attr_unique_id = f"{_account_key(entry)}_card_{card_id}_{key}"
@@ -104,5 +121,5 @@ class AnwbLaadpasEntity(CoordinatorEntity[AnwbLaadpasCoordinator]):
                 manufacturer=MANUFACTURER,
                 model="Laadpas",
                 serial_number=card_number,
-                **_via_account(coordinator.hass, entry),
+                **_via_account(coordinator),
             )
