@@ -5,8 +5,25 @@
         "title": "Koppel je ANWB Laadpas",
         "description": "Kies hoe je wilt inloggen.",
         "menu_options": {
-          "login": "Inloggen via de browser (aanbevolen)",
+          "password": "Inloggen met e-mail en wachtwoord (aanbevolen)",
+          "login": "Inloggen via de browser",
           "token": "Refresh token plakken"
+        }
+      },
+      "password": {
+        "title": "Inloggen met e-mail en wachtwoord",
+        "description": "Log in met je ANWB Laadpas-account. Daarna krijg je een verificatiecode op je e-mailadres. Je wachtwoord wordt alleen voor deze login gebruikt en niet opgeslagen.",
+        "data": {
+          "email": "E-mailadres",
+          "password": "Wachtwoord"
+        }
+      },
+      "code": {
+        "title": "Verificatiecode invullen",
+        "description": "Er is een verificatiecode gestuurd naar {email}. Vul hem hieronder in. Niets ontvangen? Zet 'Nieuwe code sturen' aan en verstuur.",
+        "data": {
+          "code": "Verificatiecode",
+          "resend_code": "Nieuwe code sturen"
         }
       },
       "login": {
@@ -35,7 +52,9 @@
       "invalid_redirect_url": "Dit adres bevat geen geldige inlogcode voor deze poging. Kopieer het volledige adres nadat je bent ingelogd via de link die hier staat.",
       "invalid_code": "De inlogcode is al gebruikt of verlopen. Open de nieuwe inloglink en probeer het opnieuw.",
       "invalid_auth": "De token werd niet geaccepteerd. Kopieer een nieuwe en probeer het opnieuw.",
-      "cannot_connect": "Kan geen verbinding maken met de ANWB Laadpas-dienst."
+      "cannot_connect": "Kan geen verbinding maken met de ANWB Laadpas-dienst.",
+      "invalid_credentials": "Het e-mailadres of wachtwoord klopt niet.",
+      "invalid_two_factor_code": "De verificatiecode klopt niet of is verlopen. Probeer het opnieuw of vraag een nieuwe code aan."
     },
     "abort": {
       "already_configured": "Dit account is al ingesteld.",

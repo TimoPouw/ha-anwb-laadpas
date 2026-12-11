@@ -5,8 +5,25 @@
         "title": "Connect your ANWB Laadpas",
         "description": "Choose how you want to sign in.",
         "menu_options": {
-          "login": "Log in via the browser (recommended)",
+          "password": "Log in with e-mail and password (recommended)",
+          "login": "Log in via the browser",
           "token": "Paste a refresh token"
+        }
+      },
+      "password": {
+        "title": "Log in with e-mail and password",
+        "description": "Log in with your ANWB Laadpas account. A verification code is sent to your e-mail address next. Your password is only used for this login and is not stored.",
+        "data": {
+          "email": "E-mail address",
+          "password": "Password"
+        }
+      },
+      "code": {
+        "title": "Enter the verification code",
+        "description": "A verification code was sent to {email}. Enter it below. Didn't get it? Turn on 'Send a new code' and submit.",
+        "data": {
+          "code": "Verification code",
+          "resend_code": "Send a new code"
         }
       },
       "login": {
@@ -35,7 +52,9 @@
       "invalid_redirect_url": "This address does not contain a valid login code for this attempt. Copy the full address after logging in with the link shown here.",
       "invalid_code": "The login code was already used or has expired. Open the new login link and try again.",
       "invalid_auth": "The token was not accepted. Copy a fresh one and try again.",
-      "cannot_connect": "Could not connect to the ANWB Laadpas service."
+      "cannot_connect": "Could not connect to the ANWB Laadpas service.",
+      "invalid_credentials": "The e-mail address or password is incorrect.",
+      "invalid_two_factor_code": "The verification code is incorrect or has expired. Try again, or ask for a new code."
     },
     "abort": {
       "already_configured": "This account is already configured.",

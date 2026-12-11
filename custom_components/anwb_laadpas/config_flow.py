@@ -6,9 +6,14 @@ from collections.abc import Mapping
 import logging
 from typing import Any
 
+import aiohttp
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult, OptionsFlow
+from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.core import callback
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.aiohttp_client import (
+    async_create_clientsession,
+    async_get_clientsession,
+)
 from homeassistant.helpers.selector import (
     BooleanSelector,
     NumberSelector,
@@ -26,7 +31,10 @@ from .api import (
     ApiError,
     AuthConfig,
     AuthError,
+    InvalidCredentials,
     InvalidRedirectUrl,
+    InvalidTwoFactorCode,
+    PasswordLogin,
     PkceLogin,
     async_discover_auth_config,
     async_exchange_code,
@@ -48,6 +56,8 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 CONF_REDIRECT_URL = "redirect_url"
+CONF_CODE = "code"
+CONF_RESEND_CODE = "resend_code"
 TITLE = "ANWB Laadpas"
 
 
@@ -60,6 +70,9 @@ class AnwbLaadpasConfigFlow(ConfigFlow, domain=DOMAIN):
         """Initialize the flow."""
         self._auth_config: AuthConfig | None = None
         self._login: PkceLogin | None = None
+        self._password_login: PasswordLogin | None = None
+        self._login_session: aiohttp.ClientSession | None = None
+        self._email: str | None = None
 
     @staticmethod
     @callback
@@ -78,7 +91,131 @@ class AnwbLaadpasConfigFlow(ConfigFlow, domain=DOMAIN):
         except ApiError as err:
             _LOGGER.warning("Could not discover ANWB Laadpas settings: %s", err)
             return self.async_abort(reason="cannot_connect")
-        return self.async_show_menu(step_id="user", menu_options=["login", "token"])
+        return self.async_show_menu(
+            step_id="user", menu_options=["password", "login", "token"]
+        )
+
+    async def async_step_password(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Log in with e-mail address and password."""
+        assert self._auth_config is not None
+        errors: dict[str, str] = {}
+
+        if user_input is not None:
+            self._email = user_input[CONF_EMAIL].strip()
+            if self._login_session is None:
+                # A session of its own: the login cookies must not end up in
+                # the shared session. PasswordLogin keeps them itself.
+                self._login_session = async_create_clientsession(
+                    self.hass,
+                    auto_cleanup=False,
+                    cookie_jar=aiohttp.DummyCookieJar(),
+                )
+            self._password_login = PasswordLogin(
+                self._login_session,
+                self._auth_config,
+                timezone=str(self.hass.config.time_zone),
+            )
+            try:
+                needs_code = await self._password_login.async_submit_credentials(
+                    self._email, user_input[CONF_PASSWORD]
+                )
+            except InvalidCredentials:
+                errors["base"] = "invalid_credentials"
+            except (ApiError, InvalidRedirectUrl):
+                errors["base"] = "cannot_connect"
+            else:
+                if needs_code:
+                    return await self.async_step_code()
+                return await self._async_finish_password_login()
+
+        return self.async_show_form(
+            step_id="password",
+            data_schema=self.add_suggested_values_to_schema(
+                vol.Schema(
+                    {
+                        vol.Required(CONF_EMAIL): TextSelector(
+                            TextSelectorConfig(
+                                type=TextSelectorType.EMAIL, autocomplete="username"
+                            )
+                        ),
+                        vol.Required(CONF_PASSWORD): TextSelector(
+                            TextSelectorConfig(
+                                type=TextSelectorType.PASSWORD,
+                                autocomplete="current-password",
+                            )
+                        ),
+                    }
+                ),
+                {CONF_EMAIL: self._email} if self._email else {},
+            ),
+            errors=errors,
+        )
+
+    async def async_step_code(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Enter the verification code that was e-mailed."""
+        assert self._password_login is not None
+        errors: dict[str, str] = {}
+
+        if user_input is not None:
+            try:
+                if user_input.get(CONF_RESEND_CODE):
+                    await self._password_login.async_resend_code()
+                else:
+                    await self._password_login.async_submit_code(
+                        user_input.get(CONF_CODE, "")
+                    )
+            except InvalidTwoFactorCode:
+                errors["base"] = "invalid_two_factor_code"
+            except (ApiError, InvalidRedirectUrl):
+                errors["base"] = "cannot_connect"
+            else:
+                if not self._password_login.needs_code:
+                    return await self._async_finish_password_login()
+
+        return self.async_show_form(
+            step_id="code",
+            data_schema=vol.Schema(
+                {
+                    vol.Optional(CONF_CODE): TextSelector(
+                        TextSelectorConfig(autocomplete="one-time-code")
+                    ),
+                    vol.Optional(CONF_RESEND_CODE, default=False): BooleanSelector(),
+                }
+            ),
+            description_placeholders={"email": self._email or ""},
+            errors=errors,
+        )
+
+    async def _async_finish_password_login(self) -> ConfigFlowResult:
+        """Exchange the code from the password login and finish the flow."""
+        assert self._auth_config is not None
+        assert self._password_login is not None
+        try:
+            tokens = await self._password_login.async_exchange_code()
+        except AuthError:
+            return self.async_abort(reason="invalid_auth")
+        except ApiError:
+            return self.async_abort(reason="cannot_connect")
+        if not tokens.get("refresh_token"):
+            return self.async_abort(reason="no_refresh_token")
+        client = AnwbLaadpasClient(
+            async_get_clientsession(self.hass),
+            self._auth_config,
+            tokens["refresh_token"],
+            access_token=tokens["access_token"],
+        )
+        return await self._async_finish(client)
+
+    @callback
+    def async_remove(self) -> None:
+        """Release the login session when the flow ends."""
+        if self._login_session is not None:
+            self._login_session.detach()
+            self._login_session = None
 
     async def async_step_login(
         self, user_input: dict[str, Any] | None = None

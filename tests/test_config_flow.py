@@ -28,7 +28,7 @@ async def _start_login(hass: HomeAssistant) -> tuple[str, str]:
         DOMAIN, context={"source": SOURCE_USER}
     )
     assert result["type"] is FlowResultType.MENU
-    assert result["menu_options"] == ["login", "token"]
+    assert result["menu_options"] == ["password", "login", "token"]
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {"next_step_id": "login"}
     )
