@@ -472,103 +472,66 @@ class AnwbLaadpasClient:
         return str(meta.get("fileName") or f"{kind}-{invoice.number}.pdf"), content
 
 
-# Headless login: the identity server shows plain HTML forms for the e-mail and
-# password and for the verification code it e-mails. Posting those forms with
-# the cookies they set is all the browser does.
+# Login with e-mail and password. The identity server (ASP.NET Identity) has
+# no JSON login API: the ANWB app itself posts the same two forms in a browser
+# view. Only the forms' hidden fields (the anti-forgery token, the tenant) are
+# read from the pages; every decision is made on status codes and redirects.
 
 LOGIN_TIMEZONE = "Europe/Amsterdam"
 MAX_REDIRECTS = 10
 FIELD_EMAIL = "EmailAddress"
 FIELD_PASSWORD = "Password"
 FIELD_CODE = "TwoFactorCode"
-
-
-_VOID_TAGS = frozenset(
-    {"area", "base", "br", "col", "hr", "img", "input", "link", "meta"}
-)
+TWO_FACTOR_PATH = "/account/two-factor-authentication"
 
 
 @dataclass(slots=True)
 class _Form:
-    """A form on a login page: where it posts to and its hidden fields."""
+    """A form on a login page: where it posts to and its fields."""
 
-    action: str | None
-    fields: dict[str, str] = field(default_factory=dict)
-    names: set[str] = field(default_factory=set)
+    action: str
+    hidden: dict[str, str] = field(default_factory=dict)
+    inputs: set[str] = field(default_factory=set)
 
 
-class _LoginPageParser(HTMLParser):
-    """Collect the forms, a meta refresh and error messages from a page."""
+class _FormParser(HTMLParser):
+    """Collect the forms of a page with their hidden fields."""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.forms: list[_Form] = []
-        self.refresh: str | None = None
-        self.errors: list[str] = []
-        self._error_depth = 0
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attr = {k: v or "" for k, v in attrs}
         if tag == "form":
-            self.forms.append(_Form(action=attr.get("action")))
-        elif tag == "input" and self.forms:
+            self.forms.append(_Form(action=attr.get("action", "")))
+        elif tag == "input" and self.forms and (name := attr.get("name")):
             form = self.forms[-1]
-            name = attr.get("name")
-            if not name:
-                return
-            form.names.add(name)
-            # Checkboxes are set by the caller; ASP.NET adds a hidden twin.
-            if attr.get("type", "text").lower() == "hidden" and name not in (
-                form.fields
-            ):
-                form.fields[name] = attr.get("value", "")
-        elif tag == "meta" and attr.get("http-equiv", "").lower() == "refresh":
-            content = attr.get("content", "")
-            start = content.lower().find("url=")
-            if start >= 0:
-                self.refresh = content[start + 4 :].strip().strip("'\"") or None
-        if tag in _VOID_TAGS:
-            return
-        css = attr.get("class", "")
-        if self._error_depth:
-            self._error_depth += 1
-        elif "error" in css or "validation-summary" in css:
-            self._error_depth = 1
-
-    def handle_endtag(self, tag: str) -> None:
-        if self._error_depth and tag not in _VOID_TAGS:
-            self._error_depth -= 1
-
-    def handle_data(self, data: str) -> None:
-        if self._error_depth and data.strip():
-            self.errors.append(data.strip())
+            form.inputs.add(name)
+            if attr.get("type", "").lower() == "hidden":
+                # ASP.NET adds a hidden "false" twin after a checkbox: keep the
+                # first value, the caller sets the checkbox itself.
+                form.hidden.setdefault(name, attr.get("value", ""))
 
 
-@dataclass(slots=True)
-class _Page:
-    """A parsed HTML page and the URL it was served from."""
-
-    url: str
-    forms: list[_Form]
-    refresh: str | None
-    errors: list[str]
-
-    @classmethod
-    def parse(cls, url: str, html: str) -> _Page:
-        parser = _LoginPageParser()
-        parser.feed(html)
-        return cls(url, parser.forms, parser.refresh, parser.errors)
-
-    def form_with(self, name: str) -> _Form | None:
-        """Return the form that has an input with this name."""
-        return next((f for f in self.forms if name in f.names), None)
+def _find_form(
+    url: str, html: str, field_name: str
+) -> tuple[str, dict[str, str]] | None:
+    """Return the post URL and hidden fields of the form with this field."""
+    parser = _FormParser()
+    parser.feed(html)
+    for form in parser.forms:
+        if field_name in form.inputs:
+            # An empty action posts back to the page, query string included.
+            return urljoin(url, form.action) if form.action else url, form.hidden
+    return None
 
 
 class PasswordLogin:
     """Log in with e-mail, password and the code the identity server e-mails.
 
-    Use a session of its own (cookies are kept here, not in the session) and
-    one instance per login attempt:
+    One instance per login attempt; give it a session of its own, because it
+    keeps the login cookies:
 
         login = PasswordLogin(session, config)
         if await login.async_submit_credentials(email, password):
@@ -588,76 +551,81 @@ class PasswordLogin:
         self._timezone = timezone
         self._pkce = PkceLogin.generate()
         self._cookies: dict[str, str] = {}
-        self._code_page: _Page | None = None
+        self._code_form: tuple[str, dict[str, str]] | None = None
+        self._code_page_url: str | None = None
         self._auth_code: str | None = None
 
     @property
     def needs_code(self) -> bool:
         """Return True while the login waits for the e-mailed code."""
-        return self._code_page is not None and self._auth_code is None
+        return self._auth_code is None and self._code_form is not None
 
     async def async_submit_credentials(self, email: str, password: str) -> bool:
         """Post the e-mail address and password.
 
-        Returns True when a verification code was e-mailed and must be passed to
+        Returns True when a code was e-mailed and must be passed to
         async_submit_code, False when the login finished without one.
         """
-        page = await self._follow("GET", build_authorize_url(self._config, self._pkce))
-        if page is None:
-            return False
-        form = page.form_with(FIELD_PASSWORD)
+        url, html = await self._get_page(build_authorize_url(self._config, self._pkce))
+        if url is None:
+            return False  # Still logged in from before: we have a code.
+        form = _find_form(url, html, FIELD_PASSWORD)
         if form is None:
-            raise ApiError("No login form on the login page")
-        data = {
-            **form.fields,
-            FIELD_EMAIL: email,
-            FIELD_PASSWORD: password,
-            "UserTimezone": self._timezone,
-            "button": "login",
-        }
-        page = await self._follow("POST", self._action(page, form), data)
-        if page is None:
+            raise ApiError("The login page has no login form")
+        action, hidden = form
+        status, location, _ = await self._request(
+            "POST",
+            action,
+            {
+                **hidden,
+                FIELD_EMAIL: email,
+                FIELD_PASSWORD: password,
+                "UserTimezone": self._timezone,
+                "button": "login",
+            },
+        )
+        if status == 200:
+            # The login form again: the e-mail address or password is wrong.
+            raise InvalidCredentials("The login was not accepted")
+        if not location:
+            raise ApiError(f"Unexpected HTTP {status} after the login form")
+        if urlparse(location).path.lower() != TWO_FACTOR_PATH:
+            await self._authorize()
             return False
-        if page.form_with(FIELD_CODE) is not None:
-            self._code_page = page
-            return True
-        if page.form_with(FIELD_PASSWORD) is not None:
-            _LOGGER.debug("Login rejected: %s", "; ".join(page.errors))
-            raise InvalidCredentials("; ".join(page.errors) or "login rejected")
-        raise ApiError("Unexpected page after posting the login form")
+        self._code_page_url = urljoin(action, location)
+        await self._load_code_form()
+        return True
 
     async def async_submit_code(self, code: str) -> None:
         """Post the verification code from the e-mail."""
-        if self._code_page is None:
+        if self._code_form is None:
             raise ApiError("No verification code was requested")
-        page = self._code_page
-        form = page.form_with(FIELD_CODE)
-        assert form is not None
-        data = {
-            **form.fields,
-            FIELD_CODE: code.strip().replace(" ", ""),
-            "RememberMachine": "true",
-            "UserTimezone": self._timezone,
-            "button": "login",
-        }
-        result = await self._follow("POST", self._action(page, form), data)
-        if result is None:
-            return
-        if result.form_with(FIELD_CODE) is not None:
-            # The page comes back with a fresh anti-forgery token.
-            self._code_page = result
-            _LOGGER.debug("Code rejected: %s", "; ".join(result.errors))
-            raise InvalidTwoFactorCode("; ".join(result.errors) or "code rejected")
-        raise ApiError("Unexpected page after posting the verification code")
+        action, hidden = self._code_form
+        status, _, html = await self._request(
+            "POST",
+            action,
+            {
+                **hidden,
+                FIELD_CODE: code.strip().replace(" ", ""),
+                "RememberMachine": "true",
+                "UserTimezone": self._timezone,
+                "button": "login",
+            },
+        )
+        if status == 200 and (form := _find_form(action, html, FIELD_CODE)):
+            # The code form again (with a new anti-forgery token): wrong code.
+            self._code_form = form
+            raise InvalidTwoFactorCode("The code was not accepted")
+        if status >= 400:
+            raise ApiError(f"Unexpected HTTP {status} after the code form")
+        # Logged in. Ask for the authorization code again, as the page would.
+        await self._authorize()
 
     async def async_resend_code(self) -> None:
         """Ask the identity server to e-mail a new code."""
-        if self._code_page is None:
+        if self._code_page_url is None:
             raise ApiError("No verification code was requested")
-        page = await self._follow("GET", self._code_page.url)
-        if page is None or page.form_with(FIELD_CODE) is None:
-            raise ApiError("Unexpected page when asking for a new code")
-        self._code_page = page
+        await self._load_code_form()
 
     async def async_exchange_code(self) -> dict[str, Any]:
         """Exchange the authorization code from the finished login for tokens."""
@@ -667,44 +635,57 @@ class PasswordLogin:
             self._session, self._config, self._auth_code, self._pkce.verifier
         )
 
-    @staticmethod
-    def _action(page: _Page, form: _Form) -> str:
-        # An empty action posts back to the page itself, query string included.
-        return urljoin(page.url, form.action) if form.action else page.url
+    async def async_login_other_client(self, config: AuthConfig) -> dict[str, Any]:
+        """Get tokens for another client of the same identity server.
 
-    async def _follow(
-        self, method: str, url: str, data: dict[str, str] | None = None
-    ) -> _Page | None:
-        """Request a URL and follow redirects and meta refreshes.
+        Uses the cookies of the finished login, so nothing is asked again.
+        """
+        if self._auth_code is None:
+            raise ApiError("The login has not finished")
+        other = PasswordLogin(self._session, config, self._timezone)
+        other._cookies = dict(self._cookies)
+        await other._authorize()
+        return await other.async_exchange_code()
 
-        Returns the page it ends on, or None when it reached the redirect URI
-        with an authorization code (kept for async_exchange_code).
+    async def _load_code_form(self) -> None:
+        # Opening the code page is also what e-mails a (new) code.
+        assert self._code_page_url is not None
+        url, html = await self._get_page(self._code_page_url)
+        form = _find_form(url, html, FIELD_CODE) if url else None
+        if form is None:
+            raise ApiError("The verification page has no code form")
+        self._code_form = form
+
+    async def _authorize(self) -> None:
+        """Get an authorization code with the cookies of a finished login."""
+        url, _ = await self._get_page(build_authorize_url(self._config, self._pkce))
+        if url is not None:
+            raise ApiError("The identity server asked to log in again")
+
+    async def _get_page(self, url: str) -> tuple[str | None, str]:
+        """GET a URL and follow redirects.
+
+        Returns the URL and HTML of the page it ends on, or (None, "") when it
+        reached the redirect URI; the authorization code is kept.
         """
         for _ in range(MAX_REDIRECTS):
             if url.startswith(self._config.redirect_uri):
                 self._auth_code = parse_redirect_url(url, self._pkce.state)
-                return None
-            status, location, html = await self._request(method, url, data)
+                return None, ""
+            status, location, html = await self._request("GET", url)
             if 300 <= status < 400 and location:
-                url, method, data = urljoin(url, location), "GET", None
+                url = urljoin(url, location)
                 continue
             if status != 200:
-                raise ApiError(
-                    f"Login page {urlparse(url).path} returned HTTP {status}"
-                )
-            page = _Page.parse(url, html)
-            if page.refresh and not (
-                page.form_with(FIELD_PASSWORD) or page.form_with(FIELD_CODE)
-            ):
-                url, method, data = urljoin(url, page.refresh), "GET", None
-                continue
-            return page
+                raise ApiError(f"{urlparse(url).path} returned HTTP {status}")
+            return url, html
         raise ApiError("Too many redirects during login")
 
     async def _request(
-        self, method: str, url: str, data: dict[str, str] | None
+        self, method: str, url: str, data: dict[str, str] | None = None
     ) -> tuple[int, str, str]:
-        headers = {"Accept": "text/html,application/xhtml+xml"}
+        """Send one request with the login cookies; redirects are not followed."""
+        headers = {"Accept": "text/html"}
         if self._cookies:
             headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in self._cookies.items())
         try:
@@ -716,11 +697,11 @@ class PasswordLogin:
                 allow_redirects=False,
                 timeout=REQUEST_TIMEOUT,
             ) as resp:
-                for name, morsel in resp.cookies.items():
-                    if morsel.value:
-                        self._cookies[name] = morsel.value
+                for name, cookie in resp.cookies.items():
+                    if cookie.value:
+                        self._cookies[name] = cookie.value
                     else:
-                        self._cookies.pop(name, None)
+                        self._cookies.pop(name, None)  # Cleared by the server.
                 html = await resp.text() if resp.status == 200 else ""
                 return resp.status, resp.headers.get("Location", ""), html
         except (aiohttp.ClientError, TimeoutError) as err:

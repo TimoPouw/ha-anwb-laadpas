@@ -11,7 +11,7 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import (
     AiohttpClientMocker,
 )
 
-from custom_components.anwb_laadpas.api import _Page
+from custom_components.anwb_laadpas.api import _find_form
 from custom_components.anwb_laadpas.const import CONF_REFRESH_TOKEN, DOMAIN
 
 from .conftest import IDP, USER_ID, FakeDeftpower
@@ -191,13 +191,18 @@ async def test_reauth_with_password(
     assert mock_config_entry.data[CONF_REFRESH_TOKEN] == fake_api.valid_refresh_token
 
 
-def test_page_parser_reads_meta_refresh_and_errors() -> None:
-    page = _Page.parse(
-        "https://idp.test/account/x",
-        '<meta http-equiv="Refresh" content="0; URL=/cb?a=1&amp;b=2">'
-        '<span class="field-validation-error">Wrong <b>code</b></span>'
-        "<input name='outside' type='hidden' value='1'>",
+def test_find_form_reads_hidden_fields() -> None:
+    html = (
+        '<input name="outside" type="hidden" value="1">'
+        '<form action="/post?a=1&amp;b=2">'
+        '<input type="hidden" name="Token" value="t1">'
+        '<input type="checkbox" name="Remember" value="true">'
+        '<input type="hidden" name="Remember" value="false">'
+        '<input type="text" name="TwoFactorCode">'
+        "</form>"
     )
-    assert page.refresh == "/cb?a=1&b=2"
-    assert page.errors == ["Wrong", "code"]
-    assert page.forms == []
+    assert _find_form("https://idp.test/page", html, "TwoFactorCode") == (
+        "https://idp.test/post?a=1&b=2",
+        {"Token": "t1", "Remember": "false"},
+    )
+    assert _find_form("https://idp.test/page", html, "Password") is None

@@ -65,6 +65,9 @@ class FakeLoginPages:
     def __init__(self, mocker: AiohttpClientMocker, api: FakeDeftpower) -> None:
         """Register the login endpoints."""
         self.api = api
+        self.mocker = mocker
+        self.redirect_uris: dict[str, str] = {}
+        self.sso_logins = 0
         self.require_code = True
         self.codes_sent = 0
         self.state: str | None = None
@@ -104,7 +107,17 @@ class FakeLoginPages:
         )
 
     async def _authorize(self, method: str, url: Any, data: Any) -> Any:
-        self.state = parse_qs(url.query_string)["state"][0]
+        query = parse_qs(url.query_string)
+        state = query["state"][0]
+        self.redirect_uris[state] = query["redirect_uri"][0]
+        cookies = (self.mocker.mock_calls[-1][3] or {}).get("Cookie", "")
+        if "idsrv.session=" in cookies:
+            # Already logged in: straight back with a code, as for the app.
+            self.sso_logins += 1
+            return self._redirect(
+                method, url, f"/connect/authorize/callback?state={state}"
+            )
+        self.state = state
         return_url = quote(f"/connect/authorize/callback?state={self.state}", safe="")
         return self._redirect(method, url, f"/Account/Login?ReturnUrl={return_url}")
 
@@ -175,13 +188,15 @@ class FakeLoginPages:
 
     async def _callback(self, method: str, url: Any, data: Any) -> Any:
         state = parse_qs(url.query_string)["state"][0]
-        self.api.issued_codes[AUTH_CODE] = state
+        code = f"{AUTH_CODE}-{len(self.api.issued_codes) + self.sso_logins}"
+        self.api.issued_codes[code] = state
+        redirect_uri = self.redirect_uris.get(state, f"{PORTAL}/account/login")
         return AiohttpClientMockResponse(
             method,
             url,
             status=303,
             headers={
-                "Location": f"{PORTAL}/account/login?code={AUTH_CODE}&state={state}"
+                "Location": f"{redirect_uri}?code={code}&state={state}"
                 "&iss=https%3A%2F%2Faccount.example.test"
             },
         )
