@@ -141,10 +141,9 @@ async def test_password_login_wrong_code_then_resend(
     assert result["step_id"] == "code"
     assert result["errors"] == {"base": "invalid_two_factor_code"}
 
-    result = await hass.config_entries.flow.async_configure(
-        flow_id, {"resend_code": True}
-    )
-    assert result["step_id"] == "code"
+    # An empty code asks for a new one.
+    result = await hass.config_entries.flow.async_configure(flow_id, {})
+    assert result["step_id"] == "code_resent"
     assert result["errors"] == {}
     assert login_pages.codes_sent == 2
 

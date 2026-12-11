@@ -20,10 +20,22 @@
       },
       "code": {
         "title": "Verificatiecode invullen",
-        "description": "Er is een verificatiecode gestuurd naar {email}. Vul hem hieronder in. Niets ontvangen? Zet 'Nieuwe code sturen' aan en verstuur.",
+        "description": "Er is een verificatiecode gestuurd naar {email}. Het kan een paar minuten duren voor hij binnenkomt.\n\nGeen e-mail ontvangen? Laat het veld leeg en klik op Verzenden voor een nieuwe code.",
         "data": {
-          "code": "Verificatiecode",
-          "resend_code": "Nieuwe code sturen"
+          "code": "Verificatiecode"
+        },
+        "data_description": {
+          "code": "De code van 6 cijfers uit de e-mail. Laat leeg voor een nieuwe code."
+        }
+      },
+      "code_resent": {
+        "title": "Nieuwe code verstuurd",
+        "description": "Er is een nieuwe verificatiecode gestuurd naar {email}. Gebruik de nieuwste e-mail; de vorige code werkt niet meer.\n\nNog steeds niets? Laat het veld leeg en klik nog eens op Verzenden.",
+        "data": {
+          "code": "Verificatiecode"
+        },
+        "data_description": {
+          "code": "De code van 6 cijfers uit de nieuwste e-mail. Laat leeg voor nog een code."
         }
       },
       "login": {

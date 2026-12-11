@@ -57,7 +57,6 @@ _LOGGER = logging.getLogger(__name__)
 
 CONF_REDIRECT_URL = "redirect_url"
 CONF_CODE = "code"
-CONF_RESEND_CODE = "resend_code"
 TITLE = "ANWB Laadpas"
 
 
@@ -156,18 +155,22 @@ class AnwbLaadpasConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_code(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Enter the verification code that was e-mailed."""
+        """Enter the verification code that was e-mailed.
+
+        Submitting without a code asks for a new one.
+        """
         assert self._password_login is not None
         errors: dict[str, str] = {}
+        step_id = "code"
 
         if user_input is not None:
+            code = (user_input.get(CONF_CODE) or "").strip()
             try:
-                if user_input.get(CONF_RESEND_CODE):
-                    await self._password_login.async_resend_code()
+                if code:
+                    await self._password_login.async_submit_code(code)
                 else:
-                    await self._password_login.async_submit_code(
-                        user_input.get(CONF_CODE, "")
-                    )
+                    await self._password_login.async_resend_code()
+                    step_id = "code_resent"
             except InvalidTwoFactorCode:
                 errors["base"] = "invalid_two_factor_code"
             except (ApiError, InvalidRedirectUrl):
@@ -177,18 +180,19 @@ class AnwbLaadpasConfigFlow(ConfigFlow, domain=DOMAIN):
                     return await self._async_finish_password_login()
 
         return self.async_show_form(
-            step_id="code",
+            step_id=step_id,
             data_schema=vol.Schema(
                 {
                     vol.Optional(CONF_CODE): TextSelector(
                         TextSelectorConfig(autocomplete="one-time-code")
                     ),
-                    vol.Optional(CONF_RESEND_CODE, default=False): BooleanSelector(),
                 }
             ),
             description_placeholders={"email": self._email or ""},
             errors=errors,
         )
+
+    async_step_code_resent = async_step_code
 
     async def _async_finish_password_login(self) -> ConfigFlowResult:
         """Exchange the code from the password login and finish the flow."""

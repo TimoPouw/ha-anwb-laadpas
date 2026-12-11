@@ -20,10 +20,22 @@
       },
       "code": {
         "title": "Enter the verification code",
-        "description": "A verification code was sent to {email}. Enter it below. Didn't get it? Turn on 'Send a new code' and submit.",
+        "description": "A verification code was sent to {email}. It can take a few minutes to arrive.\n\nNo e-mail? Leave the field empty and press Submit to get a new code.",
         "data": {
-          "code": "Verification code",
-          "resend_code": "Send a new code"
+          "code": "Verification code"
+        },
+        "data_description": {
+          "code": "The 6-digit code from the e-mail. Leave empty to get a new code."
+        }
+      },
+      "code_resent": {
+        "title": "New code sent",
+        "description": "A new verification code was sent to {email}. Use the newest e-mail; the earlier code no longer works.\n\nStill nothing? Leave the field empty and press Submit again.",
+        "data": {
+          "code": "Verification code"
+        },
+        "data_description": {
+          "code": "The 6-digit code from the newest e-mail. Leave empty to get another code."
         }
       },
       "login": {
